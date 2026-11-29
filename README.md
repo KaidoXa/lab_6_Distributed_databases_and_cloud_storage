@@ -53,3 +53,6 @@ $SHOP = $IP
 
 function rexec($ip, $cmd) { ssh -i $KEY -o StrictHostKeyChecking=accept-new ec2-user@$ip $cmd }
 ```
+
+## Повна інструкція виконання
+[INSTRUCTIONS.md](INSTRUCTIONS.md)
