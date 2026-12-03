@@ -178,18 +178,24 @@ curl.exe -s "$URL/state"                                     # CONFIRMED 10, FAI
 rexec $SHOP "echo DECISION_DELAY=0 | sudo tee /etc/shop.env; sudo systemctl restart shop"
 ```
 
-### 2.6 Розпродаж через 2PC
+### 2.6 Розпродаж через 2PC та без 2PC
 ```powershell
+# варіант з 2PC
 curl.exe -s -X POST "$URL/admin/reset"
 python run_load_test.py $URL
 python check_state.py $URL
-```
+
+# варіант без 2PC (послідовний резерв/списання з компенсацією)
+curl.exe -s -X POST "$URL/admin/reset"
+python run_load_test.py $URL --without-2pc
+python check_state.py $URL
 
 ### Резервна копія (backup.sh)
 ```powershell
 rexec $SHOP "ls /app/repo/backup.sh"           # Перевірка наявності скрипта в клоні репозиторію
 ssh -i $KEY ec2-user@$SHOP                     # інтерактивна сесія на Магазині
 ```
+
 У сесії на Магазині:
 ```bash
 read -s -p "DB password: " DB_PASSWORD; export DB_PASSWORD; echo

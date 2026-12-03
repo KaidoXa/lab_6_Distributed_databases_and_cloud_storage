@@ -322,6 +322,74 @@ async def run_order(req, response, order_id, tx_id, amount):
     response.status_code = status.HTTP_402_PAYMENT_REQUIRED
     return {"error": "insufficient_funds"}
 
+async def compensate_warehouse_without_2PC(client: httpx.AsyncClient, product_id: str, qty: int):
+    try:
+        r = await client.post(
+            f"{WAREHOUSE_URL}/stock/compensate_without_2PC",
+            json={"product": product_id, "qty": qty},
+        )
+        if r.status_code == 200:
+            log(f"without_2PC compensated warehouse product={product_id} qty={qty}")
+        else:
+            log(f"without_2PC warehouse compensate failed HTTP {r.status_code}")
+    except Exception as e:
+        log(f"without_2PC warehouse compensate error ({type(e).__name__})")
+
+async def run_order_without_2PC(req: OrderRequest, response: Response, order_id: str, tx_id: str, amount: int):
+    db_run([
+        ("INSERT INTO orders (order_id, user_id, product_id, qty, status) VALUES (%s, %s, %s, %s, 'PENDING');",
+         (order_id, req.user, req.product, req.qty)),
+    ])
+    log(f"without_2PC started order={order_id} tx={tx_id} user={req.user} qty={req.qty}")
+
+    async with httpx.AsyncClient(timeout=3.0) as client:
+        # Крок 1: пряме резервування/списання на Складі без 2PC
+        try:
+            r_wh = await client.post(
+                f"{WAREHOUSE_URL}/stock/reserve_without_2PC",
+                json={"product": req.product, "qty": req.qty},
+            )
+        except Exception:
+            db_run([("UPDATE orders SET status = 'FAILED' WHERE order_id = %s;", (order_id,))])
+            response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+            return {"error": "service_unavailable"}
+
+        if r_wh.status_code != 200:
+            db_run([("UPDATE orders SET status = 'FAILED' WHERE order_id = %s;", (order_id,))])
+            response.status_code = status.HTTP_409_CONFLICT
+            return {"error": "out_of_stock"}
+
+        # Крок 2: пряме списання коштів у Банку без 2PC
+        try:
+            r_bank = await client.post(
+                f"{BANK_URL}/accounts/charge_without_2PC",
+                json={"user": req.user, "amount": amount},
+            )
+        except Exception:
+            await compensate_warehouse_without_2PC(client, req.product, req.qty)
+            db_run([("UPDATE orders SET status = 'FAILED' WHERE order_id = %s;", (order_id,))])
+            response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+            return {"error": "service_unavailable"}
+
+        if r_bank.status_code != 200:
+            # Компенсація на Складі, якщо Банк відхилив списання
+            await compensate_warehouse_without_2PC(client, req.product, req.qty)
+            db_run([("UPDATE orders SET status = 'FAILED' WHERE order_id = %s;", (order_id,))])
+            response.status_code = status.HTTP_402_PAYMENT_REQUIRED
+            return {"error": "insufficient_funds"}
+
+    db_run([("UPDATE orders SET status = 'CONFIRMED' WHERE order_id = %s;", (order_id,))])
+    await asyncio.to_thread(save_receipt_to_s3, order_id, req.user, req.product, req.qty, amount)
+    log(f"without_2PC confirmed order={order_id}")
+    response.status_code = status.HTTP_201_CREATED
+    return {"order_id": order_id, "status": "CONFIRMED"}
+
+@app.post("/orders_without_2PC")
+async def create_order_without_2PC(req: OrderRequest, response: Response):
+    order_id = str(uuid.uuid4())
+    tx_id = str(uuid.uuid4())
+    amount = req.qty * PRICE_PER_ITEM
+    return await run_order_without_2PC(req, response, order_id, tx_id, amount)
 
 # ---------------------------------------------------------------- допоміжні ендпоінти для спостереження
 async def participant_state(client, url, tx_id):

@@ -215,6 +215,50 @@ def abort_tx(tx_id: str):
     log(f"tx={tx_id} abort -> {state}" + (" (stock returned)" if changed else " (no change)"))
     return {"state": state}
 
+class DirectStockRequest(BaseModel):
+    product: str
+    qty: int
+
+class CompensateStockRequest(BaseModel):
+    product: str
+    qty: int
+
+@app.post("/stock/reserve_without_2PC")
+def reserve_stock_without_2PC(req: DirectStockRequest):
+    if req.qty <= 0:
+        raise HTTPException(status_code=400, detail="invalid_qty")
+
+    def work(cur):
+        affected = cur.execute(
+            "UPDATE products SET stock = stock - %s WHERE id = %s AND stock >= %s;",
+            (req.qty, req.product, req.qty),
+        )
+        if affected == 0:
+            return False
+        cur.execute("SELECT stock FROM products WHERE id = %s;", (req.product,))
+        row = cur.fetchone()
+        return row["stock"] if row else 0
+
+    res = run_tx(work)
+    if res is False:
+        raise HTTPException(status_code=409, detail="out_of_stock")
+    log(f"without_2PC reserve product={req.product} qty={req.qty} -> remaining={res}")
+    return {"status": "reserved", "remaining_stock": res}
+
+@app.post("/stock/compensate_without_2PC")
+def compensate_stock_without_2PC(req: CompensateStockRequest):
+    if req.qty <= 0:
+        raise HTTPException(status_code=400, detail="invalid_qty")
+
+    def work(cur):
+        cur.execute("UPDATE products SET stock = stock + %s WHERE id = %s;", (req.qty, req.product))
+        cur.execute("SELECT stock FROM products WHERE id = %s;", (req.product,))
+        row = cur.fetchone()
+        return row["stock"] if row else 0
+
+    stock_after = run_tx(work)
+    log(f"without_2PC compensate product={req.product} qty={req.qty} -> stock={stock_after}")
+    return {"status": "compensated", "stock": stock_after}
 
 @app.get("/tx/{tx_id}")
 def get_tx(tx_id: str):

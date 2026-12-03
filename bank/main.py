@@ -182,6 +182,50 @@ def abort_tx(tx_id: str):
     log(f"tx={tx_id} abort -> {state}" + (" (money returned)" if changed else " (no change)"))
     return {"state": state}
 
+class DirectChargeRequest(BaseModel):
+    user: str
+    amount: int
+
+class RefundChargeRequest(BaseModel):
+    user: str
+    amount: int
+
+@app.post("/accounts/charge_without_2PC")
+def charge_without_2PC(req: DirectChargeRequest):
+    if req.amount <= 0:
+        raise HTTPException(status_code=400, detail="invalid_amount")
+
+    def work(cur):
+        affected = cur.execute(
+            "UPDATE accounts SET balance = balance - %s WHERE user_id = %s AND balance >= %s;",
+            (req.amount, req.user, req.amount),
+        )
+        if affected == 0:
+            return False
+        cur.execute("SELECT balance FROM accounts WHERE user_id = %s;", (req.user,))
+        row = cur.fetchone()
+        return row["balance"] if row else 0
+
+    res = run_tx(work)
+    if res is False:
+        raise HTTPException(status_code=402, detail="insufficient_funds")
+    log(f"without_2PC charge user={req.user} amount={req.amount} -> balance={res}")
+    return {"status": "charged", "balance": res}
+
+@app.post("/accounts/refund_without_2PC")
+def refund_without_2PC(req: RefundChargeRequest):
+    if req.amount <= 0:
+        raise HTTPException(status_code=400, detail="invalid_amount")
+
+    def work(cur):
+        cur.execute("UPDATE accounts SET balance = balance + %s WHERE user_id = %s;", (req.amount, req.user))
+        cur.execute("SELECT balance FROM accounts WHERE user_id = %s;", (req.user,))
+        row = cur.fetchone()
+        return row["balance"] if row else 0
+
+    bal_after = run_tx(work)
+    log(f"without_2PC refund user={req.user} amount={req.amount} -> balance={bal_after}")
+    return {"status": "refunded", "balance": bal_after}
 
 @app.get("/tx/{tx_id}")
 def get_tx(tx_id: str):
