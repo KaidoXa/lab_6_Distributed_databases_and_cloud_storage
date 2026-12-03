@@ -22,6 +22,9 @@ def naive_mode() -> bool:
     # NAIVE_MODE=true вмикає «наївне» резервування SELECT -> sleep(0.2) -> UPDATE (сценарій 1.2)
     return os.getenv("NAIVE_MODE", "false").lower() in ("true", "1", "yes")
 
+def naive_without_2pc_mode() -> bool:
+    # NAIVE_WITHOUT_2PC=true вмикає «наївну» перевірку залишку перед списанням у /stock/reserve_without_2PC
+    return os.getenv("NAIVE_WITHOUT_2PC", "false").lower() in ("true", "1", "yes")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -34,7 +37,7 @@ async def lifespan(app: FastAPI):
             print(f"Waiting for DB... error: {e}", flush=True)
             time.sleep(2)
             retry_count -= 1
-    log(f"started, NAIVE_MODE={naive_mode()}")
+    log(f"started, NAIVE_MODE={naive_mode()}, NAIVE_WITHOUT_2PC={naive_without_2pc_mode()}")
     yield
 
 
@@ -223,10 +226,32 @@ class CompensateStockRequest(BaseModel):
     product: str
     qty: int
 
+def _reserve_without_2pc_naive(req: DirectStockRequest):
+    """Наївна перевірка залишку (SELECT -> sleep -> UPDATE) у режимі без 2PC."""
+    conn = get_connection()  # autocommit
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT stock FROM products WHERE id = %s;", (req.product,))
+            prod = cur.fetchone()
+            if not prod or prod["stock"] < req.qty:
+                raise HTTPException(status_code=409, detail="out_of_stock")
+            time.sleep(0.2)
+            cur.execute("UPDATE products SET stock = stock - %s WHERE id = %s;", (req.qty, req.product))
+            cur.execute("SELECT stock FROM products WHERE id = %s;", (req.product,))
+            row = cur.fetchone()
+            remaining = row["stock"] if row else 0
+        log(f"without_2PC (NAIVE) reserve product={req.product} qty={req.qty} -> remaining={remaining}")
+        return {"status": "reserved", "remaining_stock": remaining}
+    finally:
+        conn.close()
+
 @app.post("/stock/reserve_without_2PC")
 def reserve_stock_without_2PC(req: DirectStockRequest):
     if req.qty <= 0:
         raise HTTPException(status_code=400, detail="invalid_qty")
+
+    if naive_without_2pc_mode():
+        return _reserve_without_2pc_naive(req)
 
     def work(cur):
         affected = cur.execute(

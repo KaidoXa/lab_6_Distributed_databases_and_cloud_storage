@@ -143,6 +143,9 @@ rexec $BANK "sudo systemctl stop bank"
 # дочекайтеся відповіді 201 у вікні 2, потім:
 curl.exe -s "$URL/admin/tx?limit=1" | python -m json.tool    # COMMIT, IN_PROGRESS, Склад COMMITTED, Банк unavailable
 curl.exe -s "$URL/state"
+ssh -i $KEY -o StrictHostKeyChecking=accept-new ec2-user@$SHOP
+# В середені інстаншу магазину підставити відповідні змінні так, як змінні powershell не існують в інстансі
+MYSQL_PWD="<PASSWORD>" mysql -h <rds_endpoint> -u admin -D bank -e "SELECT tx_id, user_id, amount, state FROM tx_reserve ORDER BY tx_id DESC LIMIT 1; SELECT user_id, balance FROM accounts WHERE user_id = 'u1';"
 # зачекайте ~1 хвилину (координатор повторює commit кожні 5 с), потім:
 rexec $BANK "sudo systemctl start bank"
 Start-Sleep 10
@@ -189,6 +192,7 @@ python check_state.py $URL
 curl.exe -s -X POST "$URL/admin/reset"
 python run_load_test.py $URL --without-2pc
 python check_state.py $URL
+```
 
 ### Резервна копія (backup.sh)
 ```powershell
